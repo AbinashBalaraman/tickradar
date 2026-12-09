@@ -10,7 +10,8 @@ import {
   Sun,
 } from "lucide-react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { DataBadge } from "./components/common/DataBadge";
+import type { FeedStatus } from "./shared/feed";
+import { DataBadge, feedCaption } from "./components/common/DataBadge";
 
 import { MarketPulsePage } from "./pages/MarketPulsePage";
 import { LiveMarketPage } from "./pages/LiveMarketPage";
@@ -45,9 +46,7 @@ export default function App() {
     }
     return "dark";
   });
-  const [dataSource, setDataSource] = useState<"SAMPLE" | "FYERS" | "ANGEL">(
-    "SAMPLE",
-  );
+  const [feed, setFeed] = useState<FeedStatus | null>(null);
 
   useEffect(() => {
     const root = window.document.documentElement;
@@ -60,12 +59,28 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    fetch("/api/status/data-source")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.source) setDataSource(data.source);
-      })
-      .catch(() => {});
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const res = await fetch("/api/status/data-source", {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (!res.ok) throw Error("Status unavailable");
+        const next = await res.json();
+        if (!controller.signal.aborted) setFeed(next);
+      } catch {
+        if (!controller.signal.aborted) setFeed(null);
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(refresh, 10_000);
+      }
+    };
+    void refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, []);
 
   const toggleTheme = () => {
@@ -114,7 +129,7 @@ export default function App() {
         </nav>
         <div className="mt-auto pb-4 space-y-3">
           <div className="flex items-center justify-between px-1">
-            <DataBadge source={dataSource} size="sm" />
+            <DataBadge feed={feed} />
             <button
               type="button"
               onClick={toggleTheme}
@@ -137,7 +152,7 @@ export default function App() {
         <header className="lg:hidden sticky top-0 z-30 backdrop-blur-xl bg-bg-primary/80 border-b border-border px-4 py-3 flex items-center justify-between gap-3">
           <Logo />
           <div className="flex items-center gap-2">
-            <DataBadge source={dataSource} size="sm" />
+            <DataBadge feed={feed} />
             <button
               type="button"
               onClick={toggleTheme}
@@ -194,6 +209,13 @@ export default function App() {
         </div>
 
         <main className="flex-1 w-full max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 flex flex-col justify-start min-w-0">
+          <div
+            role="status"
+            className="rounded-xl border border-border bg-bg-primary px-4 py-3 mb-5 text-sm text-text-secondary"
+          >
+            <strong className="text-text-primary">Quote feed: </strong>
+            {feedCaption(feed)}
+          </div>
           <ErrorBoundary>
             <Routes>
               <Route path="/" element={<Navigate to="/pulse" replace />} />
@@ -210,8 +232,7 @@ export default function App() {
 
         <footer className="border-t border-border py-4 px-6 text-center">
           <p className="text-xs text-text-tertiary">
-            TickRadar v2.0 — real-time NSE market scanning platform. Educational
-            purposes only.
+            TickRadar · Educational market scanner. Not investment advice.
           </p>
         </footer>
       </div>

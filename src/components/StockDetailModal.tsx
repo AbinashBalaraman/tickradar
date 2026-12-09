@@ -365,7 +365,7 @@ export function StockDetailModal({
 
         {/* Footer */}
         <div className="p-4 border-t border-border bg-bg-secondary text-center text-xs text-text-tertiary">
-          Data provided via live market stream • Tap outside or close button to
+          Prices follow the scanner’s selected data source • Tap outside or close button to
           exit
         </div>
       </div>

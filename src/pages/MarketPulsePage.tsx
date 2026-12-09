@@ -1,38 +1,9 @@
-import { useEffect, useState } from "react";
 import { Activity, Layers, Gauge } from "lucide-react";
-import { MarketBreadthBar } from "../components/MarketBreadthBar";
-
-interface SectorHeatmapItem {
-  id: string;
-  name: string;
-  avgChp: number;
-  advances: number;
-  declines: number;
-  total: number;
-}
+import { BreadthView, useMarketBreadth } from "../components/MarketBreadthBar";
 
 export function MarketPulsePage() {
-  const [sectors, setSectors] = useState<SectorHeatmapItem[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const fetchPulse = async () => {
-      try {
-        const res = await fetch("/api/smartapi/market-breadth");
-        if (res.ok) {
-          const json = await res.json();
-          setSectors(json.sectors || []);
-        }
-      } catch {
-        // silently handle network glitches
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchPulse();
-    const interval = setInterval(fetchPulse, 8000);
-    return () => clearInterval(interval);
-  }, []);
+  const { data, loading } = useMarketBreadth();
+  const sectors = data?.sectors.filter((sector) => sector.total > 0) ?? [];
 
   return (
     <div className="w-full max-w-6xl mx-auto space-y-6 animate-fade-in">
@@ -44,25 +15,25 @@ export function MarketPulsePage() {
               <Gauge className="w-5 h-5" />
             </span>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-text-primary">
-              Market Pulse & Macro Sentiment
+              Market Pulse
             </h1>
           </div>
           <p className="text-text-secondary mt-1.5 text-sm">
-            High-level overview of market breadth, sector heatmaps, and macro
-            regime indicators.
+            Count advances, declines and unchanged prices across tracked
+            equities. Sector tiles cover only symbols in this feed.
           </p>
         </div>
       </div>
 
       {/* Market Breadth & PCR Card */}
-      <MarketBreadthBar />
+      <BreadthView data={data} loading={loading} />
 
       {/* Sector Treemap Visual Heatmap Grid */}
       <div className="surface p-6 rounded-2xl border border-border space-y-4">
         <div className="flex items-center gap-2">
           <Layers className="w-5 h-5 text-indigo-400" />
           <h2 className="text-lg font-bold text-text-primary">
-            Sector Treemap Performance Matrix
+            Sector performance
           </h2>
         </div>
 
@@ -71,6 +42,10 @@ export function MarketPulsePage() {
             <Activity className="w-4 h-4 animate-spin text-indigo-500" />
             <span>Building sector heatmaps...</span>
           </div>
+        ) : !sectors.length ? (
+          <p className="text-sm text-text-secondary">
+            No sector observations available.
+          </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {sectors.map((sec) => {

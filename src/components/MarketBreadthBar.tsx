@@ -15,45 +15,60 @@ interface MarketBreadthData {
   advances: number;
   declines: number;
   unchanged: number;
-  ratio: number;
+  ratio: number | null;
   sectors: SectorBreadth[];
-  pcr?: {
-    nifty: { val: number; sentiment: "Bullish" | "Bearish" };
-    bankNifty: { val: number; sentiment: "Bullish" | "Bearish" };
-  };
 }
 
 interface MarketBreadthBarProps {
   selectedDate?: string;
 }
 
-export function MarketBreadthBar({ selectedDate }: MarketBreadthBarProps) {
+export function useMarketBreadth(selectedDate?: string) {
   const [data, setData] = useState<MarketBreadthData | null>(null);
   const [loading, setLoading] = useState(true);
-
-  const fetchBreadth = async () => {
-    try {
-      const url = selectedDate
-        ? `/api/smartapi/market-breadth?date=${encodeURIComponent(selectedDate)}`
-        : "/api/smartapi/market-breadth";
-      const res = await fetch(url);
-      if (res.ok) {
-        const json = await res.json();
-        setData(json);
-      }
-    } catch {
-      // silently ignore temporary network glitches
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    fetchBreadth();
-    const interval = setInterval(fetchBreadth, 10000);
-    return () => clearInterval(interval);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    setData(null);
+    setLoading(true);
+    const refresh = async () => {
+      try {
+        const query = selectedDate
+          ? "?date=" + encodeURIComponent(selectedDate)
+          : "";
+        const res = await fetch("/api/smartapi/market-breadth" + query, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (!res.ok) throw Error("Breadth unavailable");
+        const json = await res.json();
+        if (!controller.signal.aborted) setData(json);
+      } catch {
+        if (!controller.signal.aborted) setData(null);
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          if (!selectedDate) timer = setTimeout(refresh, 10000);
+        }
+      }
+    };
+    void refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [selectedDate]);
+  return { data, loading };
+}
 
+export function MarketBreadthBar({ selectedDate }: MarketBreadthBarProps) {
+  return <BreadthView {...useMarketBreadth(selectedDate)} />;
+}
+
+export function BreadthView({
+  data,
+  loading,
+}: ReturnType<typeof useMarketBreadth>) {
   if (loading && !data) {
     return (
       <div className="surface rounded-2xl p-4 flex items-center justify-center gap-2 text-xs text-text-tertiary">
@@ -63,7 +78,18 @@ export function MarketBreadthBar({ selectedDate }: MarketBreadthBarProps) {
     );
   }
 
-  if (!data) return null;
+  if (!data)
+    return (
+      <p role="status" className="surface p-4 rounded-xl text-sm">
+        Market breadth unavailable.
+      </p>
+    );
+  if (!data.total)
+    return (
+      <p role="status" className="surface p-4 rounded-xl text-sm">
+        No price observations for this selection.
+      </p>
+    );
 
   const totalEvaluated = data.advances + data.declines + data.unchanged || 1;
   const advPct = ((data.advances / totalEvaluated) * 100).toFixed(1);
@@ -82,38 +108,13 @@ export function MarketBreadthBar({ selectedDate }: MarketBreadthBarProps) {
               Market Breadth
             </h3>
             <p className="text-[11px] text-text-tertiary">
-              Live Advance / Decline ratio across NSE equity universe
+              Advancing and declining stocks among the {data.total} tracked for
+              this view
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-xs font-bold">
-          {data.pcr && (
-            <div className="flex items-center gap-2 border-r border-border pr-3">
-              <span className="text-[11px] text-text-tertiary font-bold uppercase">
-                PCR:
-              </span>
-              <span
-                className={`px-2 py-0.5 rounded text-[11px] ${
-                  data.pcr.nifty.sentiment === "Bullish"
-                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                    : "bg-red-500/15 text-red-600 dark:text-red-400"
-                }`}
-              >
-                Nifty {data.pcr.nifty.val} ({data.pcr.nifty.sentiment})
-              </span>
-              <span
-                className={`px-2 py-0.5 rounded text-[11px] ${
-                  data.pcr.bankNifty.sentiment === "Bullish"
-                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                    : "bg-red-500/15 text-red-600 dark:text-red-400"
-                }`}
-              >
-                Bank {data.pcr.bankNifty.val} ({data.pcr.bankNifty.sentiment})
-              </span>
-            </div>
-          )}
-
           <span className="text-emerald-500 flex items-center gap-1">
             <TrendingUp className="w-3.5 h-3.5" />
             {data.advances} Adv ({advPct}%)
@@ -122,8 +123,12 @@ export function MarketBreadthBar({ selectedDate }: MarketBreadthBarProps) {
             <TrendingDown className="w-3.5 h-3.5" />
             {data.declines} Dec ({decPct}%)
           </span>
+          <span className="text-text-secondary">
+            {data.unchanged} unchanged
+          </span>
           <span className="text-text-tertiary px-2 py-0.5 rounded bg-bg-tertiary border border-border">
-            A/D Ratio: {data.ratio.toFixed(2)}x
+            A/D Ratio:{" "}
+            {data.ratio === null ? "N/A" : data.ratio.toFixed(2) + "x"}
           </span>
         </div>
       </div>
@@ -156,25 +161,27 @@ export function MarketBreadthBar({ selectedDate }: MarketBreadthBarProps) {
         <span className="text-[10px] font-bold uppercase tracking-wider text-text-tertiary whitespace-nowrap shrink-0">
           Sectors:
         </span>
-        {data.sectors.map((sec) => {
-          const isUp = sec.avgChp >= 0;
-          return (
-            <div
-              key={sec.id}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-transform hover:scale-105 ${
-                isUp
-                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-                  : "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20"
-              }`}
-            >
-              <span>{sec.name}</span>
-              <span>
-                {isUp ? "+" : ""}
-                {sec.avgChp.toFixed(2)}%
-              </span>
-            </div>
-          );
-        })}
+        {data.sectors
+          .filter((sec) => sec.total > 0)
+          .map((sec) => {
+            const isUp = sec.avgChp >= 0;
+            return (
+              <div
+                key={sec.id}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-transform hover:scale-105 ${
+                  isUp
+                    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                    : "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20"
+                }`}
+              >
+                <span>{sec.name}</span>
+                <span>
+                  {isUp ? "+" : ""}
+                  {sec.avgChp.toFixed(2)}%
+                </span>
+              </div>
+            );
+          })}
       </div>
     </div>
   );

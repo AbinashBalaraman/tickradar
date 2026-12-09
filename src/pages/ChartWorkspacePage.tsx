@@ -51,8 +51,7 @@ export function ChartWorkspacePage() {
             </h1>
           </div>
           <p className="text-text-secondary mt-1.5 text-sm">
-            View side-by-side split chart layouts (1x1, 2x1, 2x2) with price
-            previews and sparklines.
+            Compare layouts using generated sample sparklines. These previews are not historical price charts.
           </p>
         </div>
       </div>
@@ -122,7 +121,7 @@ export function ChartWorkspacePage() {
                   {sym}
                 </h3>
                 <span className="text-xs text-text-tertiary">
-                  NSE Equity • Live Feed
+                  Generated example · not market data
                 </span>
               </div>
               <a

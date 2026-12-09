@@ -1,3 +1,4 @@
+import { DEMO_AS_OF } from "../shared/feed";
 import { useState, useEffect } from "react";
 import { Anchor, ShieldAlert, Activity, Search, Filter } from "lucide-react";
 import { SkeletonTableRows } from "../components/common/Skeleton";
@@ -25,9 +26,6 @@ function seededRandom(seed: number) {
 
 // Mock Data Generation — deterministic per session so data doesn't shuffle on navigation
 const generateMockDeals = (): WhaleDeal[] => {
-  const cached = sessionStorage.getItem("whale_deals");
-  if (cached) return JSON.parse(cached);
-
   const symbols = [
     "HDFCBANK-EQ",
     "RELIANCE-EQ",
@@ -41,13 +39,13 @@ const generateMockDeals = (): WhaleDeal[] => {
     "ASIANPAINT-EQ",
   ];
   const clients = [
-    "Vanguard Group",
-    "Life Insurance Corp",
-    "BlackRock Inc",
-    "SBI Mutual Fund",
-    "Promoter Group A",
-    "Morgan Stanley",
-    "HDFC AMC",
+    "Example Capital A",
+    "Sample Fund B",
+    "Illustrative Holdings C",
+    "Example Trust D",
+    "Sample Group E",
+    "Example Partners F",
+    "Sample Investor G",
   ];
   const types: ("FII" | "DII" | "PROMOTER" | "HNI")[] = [
     "FII",
@@ -64,7 +62,9 @@ const generateMockDeals = (): WhaleDeal[] => {
     const price = Math.floor(rand() * 3000) + 100;
     deals.push({
       id: `deal-${i}`,
-      date: new Date(Date.now() - Math.floor(rand() * 10) * 86400000)
+      date: new Date(
+        Date.parse(DEMO_AS_OF) - Math.floor(rand() * 10) * 86400000,
+      )
         .toISOString()
         .split("T")[0],
       symbol: symbols[Math.floor(rand() * symbols.length)],
@@ -79,7 +79,6 @@ const generateMockDeals = (): WhaleDeal[] => {
   const sorted = deals.sort(
     (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
   );
-  sessionStorage.setItem("whale_deals", JSON.stringify(sorted));
   return sorted;
 };
 
@@ -138,8 +137,9 @@ export function WhaleTrackerPage() {
             </h1>
           </div>
           <p className="text-text-secondary mt-1.5 text-sm">
-            Monitor bulk, block deals, and insider buying/selling activities in
-            real-time.
+            Illustrative deals only. These fictional transactions are not
+            exchange disclosures or evidence of activity by any named
+            institution.
           </p>
         </div>
       </div>

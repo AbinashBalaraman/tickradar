@@ -1,180 +1,70 @@
-# ⚡ TickRadar v2.0
+# TickRadar
 
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-tickradar.onrender.com-00C853?style=for-the-badge&logo=render&logoColor=white)](https://tickradar.onrender.com/)
+An educational NSE equity scanner built with React, TypeScript, Vite, Tailwind CSS and Express. Its default, **no-key demo** lets you explore a fixed example universe: 30 symbols, 13 advances, 13 declines and 4 unchanged prices. The symbols are familiar; the prices and transactions are invented. No account or broker connection is needed.
 
-**[🌐 Explore Live Deployment →](https://tickradar.onrender.com/)**
+## Run the demo
 
+Use Node.js 22.14+ and npm. Install the locked dependencies once. From a fresh checkout with no credentials:
 
-> **Real-Time Indian Stock Market (NSE) Quantitative Intelligence & Screening Platform**
-
-TickRadar is a high-performance, real-time market scanner and analytics workstation designed for the Indian equity markets (NSE). Powered by **React 19, TypeScript, Express, Vite, and Tailwind CSS v4**, TickRadar provides streaming tick-by-tick price analytics, technical indicator screeners, institutional deal tracking, and derivatives intelligence with multi-tier broker data feeds and automatic simulation fallback.
-
----
-
-## 🚀 Key Modules
-
-### 1. 📊 Market Pulse & Macro Sentiment
-- **Real-Time Market Breadth**: Live Advance/Decline ratio calculated dynamically across 2,000+ NSE equity stocks.
-- **PCR Sentiment Gauge**: Strike-weighted Put-Call Ratio for Nifty 50 and Bank Nifty.
-- **Sector Performance Treemap**: Live sector breakdown across Nifty IT, Auto, Pharma, Metal, and Banking universes.
-
-### 2. ⚡ Live Market Movers Scanner
-- **Multi-Timeframe Scanning**: Real-time gainers and losers across 1m, 5m, 15m, 30m, 1h, Daily, Weekly, Monthly, and Year-to-Date (YTD).
-- **Circuit Breaker Detection**: Auto-flags stocks near or locked at Upper/Lower circuit limit bands (2%, 5%, 10%, 20%).
-- **Relative Volume (RVOL) & Gap Trackers**: Detect unusual volume surge (2x, 5x, 10x) and morning opening gaps.
-- **Interactive Quick Charts & Sparklines**: Instant visual price trend previews and deep links to TradingView & Zerodha.
-
-### 3. 🔍 Quantitative Multi-Factor Screener
-- **Technical Indicator Filters**: Filter stocks by RSI (14) overbought/oversold bands and 20/50/200 Exponential Moving Average (EMA) crossovers.
-- **Custom Rule Engine**: Compose multi-dimensional conditions dynamically in the browser.
-
-### 4. 🐋 Institutional & Whale Deal Tracker
-- **Bulk & Block Deals**: Real-time tracking of FII, DII, and Promoter transactions.
-- **Value & Quantity Breakdown**: Inspect deal sizes in Crores (₹ Cr) with entity-level categorization.
-
-### 5. 🎯 F&O & Derivatives Intelligence
-- **Open Interest (OI) Classification**: Automatic categorization into **Long Buildup**, **Short Buildup**, **Short Covering**, and **Long Unwinding**.
-- **Sentiment Thermometer**: Macro market bias indicator based on composite derivatives positioning.
-
-### 6. 📈 Multi-Chart Split Workspace
-- **Side-by-Side Comparison**: Split chart grid layouts (1x1, 2x1, 2x2) for concurrent multi-stock monitoring.
-- **Multi-Stock Comparator**: Overlay multiple tickers simultaneously.
-
----
-
-## 🏛️ System Architecture
-
-```text
-┌─────────────────────────────────────────────────────────────┐
-│                    REACT 19 SPA (Frontend)                  │
-│       Market Pulse • Live Movers • Screener • Charts        │
-└──────────────────────────────┬──────────────────────────────┘
-                               │ Dynamic HTTP / REST API
-┌──────────────────────────────▼──────────────────────────────┐
-│             EXPRESS NODE.JS PROXY SERVER (server.ts)        │
-│          In-Memory Streaming Cache • Rate Limiting          │
-└──────────────┬───────────────────────────────┬──────────────┘
-               │                               │
-┌──────────────▼─────────────┐   ┌─────────────▼──────────────┐   ┌───────────────────────────┐
-│   Angel One (SmartAPI)     │   │      Fyers API v2          │   │   Simulated Data Engine   │
-│  WebSocket V2 (2,000+ EQ)  │   │   Polling Fallback (3s)    │   │  Deterministic Fallback   │
-└────────────────────────────┘   └────────────────────────────┘   └───────────────────────────┘
-```
-
-### Data Feed Priority Order
-
-1. **Angel One SmartAPI (WebSocket)**: Streaming tick data across the entire NSE Cash universe (~2,000+ equities).
-2. **Fyers API (Polling, 3s)**: High-speed polling fallback for liquid universe.
-3. **Simulated Random-Walk Engine**: Built-in mock feed guaranteeing zero downtime even without broker API keys.
-
-The active feed status (`ANGEL` | `FYERS` | `SAMPLE`) is always broadcast via `/api/status/data-source` and indicated in the UI.
-
----
-
-## 📦 Prerequisites
-
-- **Node.js**: `^22.14.0`
-- **NPM**: `^10.9.0`
-
----
-
-## 🛠️ Quick Start
-
-### 1. Clone & Install Dependencies
-
-```bash
-git clone https://github.com/AbinashBalaraman/tickradar.git
-cd tickradar
-npm install
-```
-
-### 2. Configure Environment (Optional)
-
-Copy the example environment file:
-
-```bash
-cp .env.example .env
-```
-
-If you have Angel One or Fyers credentials, add them to `.env`:
-
-```env
-PORT=3100
-
-# Angel One SmartAPI
-ANGEL_API_KEY=your_smartapi_key
-ANGEL_CLIENT_CODE=your_client_code
-ANGEL_PASSWORD=your_password
-ANGEL_TOTP_SECRET=your_totp_secret
-
-# Fyers (Fallback)
-FYERS_ACCESS_TOKEN=your_fyers_token
-```
-
-> **Note**: If credentials are left blank, TickRadar runs automatically on its built-in simulated data engine.
-
-### 3. Launch Development Server
-
-```bash
+```sh
+npm ci
 npm run dev
 ```
 
-Open **[http://localhost:3100](http://localhost:3100)** in your browser.
+Open **http://localhost:3100**. If the machine already has broker credentials, set `TICKRADAR_DEMO=1` in a local `.env` to force the demo. The scanner, its bundled UI and its local API do not need an internet connection after installation; following an external chart link does.
 
----
+1. Start on **Market Pulse**. Breadth counts only the selected feed’s observed equities, not the whole exchange. The A/D ratio is unavailable when nobody declined; it is not an options put/call ratio.
+2. Open **Live Movers**. Gainers and losers are disjoint, sorted for the selected metric. Use price tiers, symbol search, a universe or a watchlist. An empty watchlist has no matches.
+3. Select **Previous demo session** to compare against the previous fictional daily close. The sample contains reportable sessions for 2 and 3 April 2025 (IST), not a historical market archive. Other dates and unsupported timeframes do not borrow a daily result and relabel it.
+4. Export CSV from the scanner. Each row includes its source, the feed timestamp and the requested historical date, if any.
 
-## 🚀 Deploy to Render
+## Data contract and limits
 
-TickRadar is ready for one-click deployment to [Render](https://render.com) as a **Web Service**:
+| What you see | What it means |
+| --- | --- |
+| Demo · not live | A fixed synthetic snapshot, timestamped 3 April 2025 at 15:30 IST. Refreshing does not move prices or advance this time. |
+| Waiting | A broker source has not delivered a valid quote yet. |
+| Receiving | The server received a valid quote from this provider within the last 60 seconds. This is **not** the exchange trade time; individual symbols may be older. |
+| Stale | No valid provider quote received for at least 60 seconds. Cached observations are not proof that the market is open. |
+| Feed unavailable | The UI could not verify the feed. Do not assume displayed values are current. |
 
-1. **Create Web Service** on Render and connect your GitHub repository.
-2. Configure settings:
-   - **Environment**: `Node`
-   - **Build Command**: `npm install && npm run build`
-   - **Start Command**: `npm start`
-3. Under the **Environment Variables** tab, add your credentials (from `.env.example`):
-   - `NODE_ENV` = `production`
-   - `ANGEL_API_KEY` = `<your_api_key>`
-   - `ANGEL_CLIENT_CODE` = `<your_client_code>`
-   - `ANGEL_PASSWORD` = `<your_password>`
-   - `ANGEL_TOTP_SECRET` = `<your_totp_secret>`
-   *(Or leave empty to use the built-in simulated data engine)*
-4. Click **Deploy Web Service**!
+For separate quote access, the existing Angel One and FYERS adapters use server-side configuration (see `.env.example`). Their live availability, entitlement and rate limits must be checked with the relevant provider. The demo and automated tests require no secrets and do not verify those integrations. Do not publish a credential-enabled instance without a separate access-control, dependency and data-licensing review.
 
----
+**Illustrations, not measured market signals:** RSI/EMA and RVOL estimates, approximate circuit bands, F&O open interest/classifications, whale deals and generated chart previews are educational examples. None should be treated as verified exchange disclosures, broker-grade indicators or recommendations. A broker source badge describes the equity feed, not these demonstrations.
 
-## 📜 Available Scripts
+### Optional local daily history, no web scraping
 
-| Command | Description |
-|---|---|
-| `npm run dev` | Starts dev server on port 3100 with Vite middleware |
-| `npm run build` | Builds frontend bundle (`dist/`) and bundles server with esbuild |
-| `npm start` | Runs production server bundle (`dist/server.cjs`) |
-| `npm run lint` | Type-checks the entire project via `tsc --noEmit` |
-| `npm run format` | Auto-formats code with Prettier |
-| `npm run format:check` | Verifies code formatting compliance |
+The server does not crawl a finance website in the background. For **broker-mode** historical comparisons you may point `TICKRADAR_DAILY_HISTORY_FILE` at a local UTF-8 JSON file containing daily closes you are entitled to use (8 MiB maximum). Each symbol must have strictly increasing dates and positive finite prices, e.g. `{"version":1,"series":[{"symbol":"TCS-EQ","bars":[["2025-04-01",100],["2025-04-02",103]]}]}`. Use consecutive trading sessions; the app does not validate an exchange holiday calendar. Quotes and reference data stay separate. A missing date, insufficient look-back or invalid file does not generate a price. Historical comparisons only include symbols with observations in the active feed. Weekly/monthly views additionally require the file to include the current IST session. The built-in demo ignores this file.
 
----
+Legacy Angel session-open comparisons can optionally request minute candles with `TICKRADAR_INTRADAY_HISTORY=1` after verifying your broker entitlement; they are **not rolling-window returns**. FYERS does not have those candles in this adapter. Without appropriate history, those views may return no rows.
 
-## 🌐 API Reference
+## Check and serve the build
 
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/api/smartapi/live-gainers-losers` | Top movers with universe, timeframe, circuit, price & RVOL filters |
-| `GET` | `/api/smartapi/market-breadth` | Live Advance/Decline counts, ratios, sector performance, and PCR |
-| `GET` | `/api/smartapi/fno-buildup` | Classifies liquid F&O stocks by OI buildup type |
-| `GET` | `/api/smartapi/screener` | Multi-factor quantitative screener (RSI 14, EMAs) |
-| `GET` | `/api/smartapi/status` | Angel One connectivity & auth status |
-| `POST` | `/api/smartapi/sync-symbols` | Downloads and refreshes the Angel One Scrip Master |
-| `GET` | `/api/fyers/status` | Fyers token connectivity status |
-| `GET` | `/api/status/data-source` | Active live feed identifier (`ANGEL`, `FYERS`, `SAMPLE`) |
+```sh
+npm run lint       # TypeScript
+npm test           # Feed states, deterministic data, historical sessions, rankings
+npm run build      # Public frontend in dist/; server bundle separately in build/
+npm run test:smoke # Starts the built app briefly on loopback in demo mode
+npm start          # Serves the existing build (run build first)
+```
 
----
+The server accepts `PORT` (default 3100) and optional `HOST`; use `HOST=127.0.0.1` to bind only to your computer. Changes are local until you choose to publish.
 
-## 🛡️ License & Disclaimer
+## Core read endpoints
 
-This project is licensed under the [MIT License](LICENSE).
+- `GET /api/status/data-source`: `source`, `state` and `asOf` (ISO UTC or null).
+- `GET /api/smartapi/market-breadth`: observed counts, nullable A/D ratio, sector aggregates and quote-feed provenance.
+- `GET /api/smartapi/live-gainers-losers`: ranked lists, matched universe size and feed provenance. Supports date, symbol, universe, timeframe, limit and price filters.
+- `GET /api/smartapi/screener` and `GET /api/smartapi/fno-buildup`: educational indicator screens.
 
-**Disclaimer**: *TickRadar is built for educational, research, and technical analysis purposes. It does not constitute financial, investment, or trading advice.*
+See [product and architecture audit](docs/PRODUCT-AUDIT.md) for baseline evidence, verified paths and release gates.
 
+## Implementation references
 
+- [React: effect cleanup and avoiding fetch races](https://react.dev/reference/react/useEffect)
+- [Angel One’s official JavaScript SDK](https://github.com/angel-one/smartapi-javascript)
+- [jsdom project and its limitations](https://github.com/jsdom/jsdom)
+- [Node.js test runner](https://nodejs.org/api/test.html)
+- [Vite backend integration](https://vite.dev/guide/backend-integration)
+
+[MIT license](LICENSE). Educational use only; not investment advice.

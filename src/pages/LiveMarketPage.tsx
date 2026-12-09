@@ -18,7 +18,8 @@ import {
   ChevronDown,
   Layers,
 } from "lucide-react";
-import { DataBadge } from "../components/common/DataBadge";
+import { DEMO_PREVIOUS_DAY, type FeedStatus } from "../shared/feed";
+import { DataBadge, feedCaption } from "../components/common/DataBadge";
 import { Skeleton, SkeletonCard } from "../components/common/Skeleton";
 import { MarketBreadthBar } from "../components/MarketBreadthBar";
 import { PresetFilters, type PresetConfig } from "../components/PresetFilters";
@@ -45,10 +46,12 @@ interface LiveDataResponse {
   gainers: LiveGainerLoser[];
   losers: LiveGainerLoser[];
   totalTracked: number;
+  feed: FeedStatus;
   isMock?: boolean;
   activeSource?: "ANGEL" | "FYERS" | "SAMPLE";
   sortBy?: "percent" | "value";
   historicalDate?: string;
+  historySource?: string | null;
 }
 
 const UNIVERSES = [
@@ -104,15 +107,6 @@ function CircuitPill({
   );
 }
 
-function formatRelativeTime(date: Date): string {
-  const seconds = Math.floor((Date.now() - date.getTime()) / 1000);
-  if (seconds < 5) return "just now";
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  return `${Math.floor(minutes / 60)}h ago`;
-}
-
 const getPastTradingDate = (daysAgo: number) => {
   const d = new Date();
   d.setDate(d.getDate() - daysAgo);
@@ -164,9 +158,6 @@ export function LiveMarketPage() {
   const [tickFlashes, setTickFlashes] = useState<Map<string, "up" | "down">>(
     new Map(),
   );
-
-  // Track last updated time
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const todayDateStr = new Date().toISOString().slice(0, 10);
@@ -238,7 +229,7 @@ export function LiveMarketPage() {
     }
   };
 
-  const fetchLiveMovers = async (isInitial = false) => {
+  const fetchLiveMovers = async (isInitial: boolean, signal: AbortSignal) => {
     try {
       if (isInitial) {
         setLoading(true);
@@ -266,12 +257,16 @@ export function LiveMarketPage() {
         params.set("date", selectedDate);
       }
 
-      const res = await fetch(`/api/smartapi/live-gainers-losers?${params}`);
+      const res = await fetch(`/api/smartapi/live-gainers-losers?${params}`, {
+        signal,
+        cache: "no-store",
+      });
       if (!res.ok) {
         throw new Error(`Failed to fetch market data (HTTP ${res.status})`);
       }
       const json: LiveDataResponse = await res.json();
 
+      if (signal.aborted) return;
       // Compare tick directions for price flash animation
       const newFlashes = new Map<string, "up" | "down">();
       const allStocks = [...json.gainers, ...json.losers];
@@ -290,22 +285,30 @@ export function LiveMarketPage() {
 
       setData(json);
       setError(null);
-      setLastUpdated(new Date());
     } catch (err: any) {
+      if (signal.aborted) return;
       setError(err.message || "Unknown error fetching market movers");
     } finally {
+      if (signal.aborted) return;
       setLoading(false);
       setIsRefreshing(false);
     }
   };
 
   useEffect(() => {
-    const isInitial = !data;
-    fetchLiveMovers(isInitial);
-    if (!selectedDate) {
-      const interval = setInterval(() => fetchLiveMovers(false), 5000);
-      return () => clearInterval(interval);
-    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async (first: boolean) => {
+      await fetchLiveMovers(first, controller.signal);
+      if (!controller.signal.aborted && !selectedDate)
+        timer = setTimeout(() => refresh(false), 5000);
+    };
+    setData(null);
+    void refresh(true);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [
     universe,
     timeframe,
@@ -322,7 +325,7 @@ export function LiveMarketPage() {
   const handleSelectPreset = (preset: PresetConfig) => {
     setActivePresetId(preset.id);
     setUniverse(preset.universe);
-    setTimeframe(preset.timeframe);
+    setTimeframe(data?.feed.state === "demo" ? "daily" : preset.timeframe);
     const foundTier =
       PRICE_TIERS.find((t) => t.id === preset.tierId) || PRICE_TIERS[0];
     setTier(foundTier);
@@ -353,7 +356,11 @@ export function LiveMarketPage() {
         "Change (%)",
         "Change (₹)",
         "Prev Close (₹)",
-        "Circuit",
+        "Circuit estimate",
+        "Quote source",
+        "Feed timestamp (UTC)",
+        "Historical date requested",
+        "History source",
       ],
       ...data.gainers.map((g) => [
         "Gainer",
@@ -363,6 +370,10 @@ export function LiveMarketPage() {
         g.changeValue !== undefined ? `+${g.changeValue.toFixed(2)}` : "",
         g.close.toFixed(2),
         g.circuit ? `${g.circuit.limit}% ${g.circuit.direction}` : "None",
+        data.feed.source,
+        data.feed.asOf ?? "",
+        data.historicalDate ?? "",
+        data.historySource ?? "",
       ]),
       ...data.losers.map((l) => [
         "Loser",
@@ -372,12 +383,14 @@ export function LiveMarketPage() {
         l.changeValue !== undefined ? l.changeValue.toFixed(2) : "",
         l.close.toFixed(2),
         l.circuit ? `${l.circuit.limit}% ${l.circuit.direction}` : "None",
+        data.feed.source,
+        data.feed.asOf ?? "",
+        data.historicalDate ?? "",
+        data.historySource ?? "",
       ]),
     ];
 
-    const fileName = selectedDate
-      ? `TickRadar_${selectedDate}.csv`
-      : `TickRadar_Live.csv`;
+    const fileName = `TickRadar_${data.feed.source}_${data.historicalDate || "movers"}.csv`;
     const csvContent =
       "data:text/csv;charset=utf-8," + rows.map((e) => e.join(",")).join("\n");
     const encodedUri = encodeURI(csvContent);
@@ -418,37 +431,8 @@ export function LiveMarketPage() {
     (selectedDate ? 1 : 0) +
     (searchQuery ? 1 : 0);
 
-  const feedBadge = (() => {
-    if (selectedDate) {
-      return (
-        <div className="flex items-center gap-1.5 bg-amber-500/15 text-amber-600 dark:text-amber-400 px-2.5 py-1 rounded-md text-xs font-bold border border-amber-500/20">
-          <Calendar className="w-3.5 h-3.5" />
-          HISTORICAL ({selectedDate})
-        </div>
-      );
-    }
-    if (data?.activeSource === "FYERS" || data?.activeSource === "ANGEL") {
-      return (
-        <div className="flex items-center gap-1.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-2.5 py-1 rounded-md text-xs font-bold">
-          <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-          </span>
-          LIVE FEED
-        </div>
-      );
-    }
-    return (
-      <div className="flex items-center gap-1.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 px-2.5 py-1 rounded-md text-xs font-bold">
-        <span className="relative flex h-2 w-2">
-          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-          <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
-        </span>
-        SIMULATED FEED
-      </div>
-    );
-  })();
-
+  const isDemo = data?.feed.state === "demo";
+  const previousDay = isDemo ? DEMO_PREVIOUS_DAY : getPastTradingDate(1);
   const controlBtn = (active: boolean) =>
     `px-3 py-1.5 text-xs font-semibold rounded-lg uppercase transition-all duration-200 cursor-pointer ${
       active
@@ -470,8 +454,8 @@ export function LiveMarketPage() {
             </h1>
           </div>
           <p className="text-text-secondary mt-1.5 text-sm">
-            Real-time and historical NSE market movers with RVOL shockers, gap
-            trackers, PCR sentiment, and sparklines.
+            Compare changes across the tracked equities. RVOL, circuit flags and
+            fallback sparklines are illustrations, not exchange measurements.
           </p>
         </div>
         <div className="flex flex-col items-end gap-2 text-sm text-text-tertiary">
@@ -479,20 +463,14 @@ export function LiveMarketPage() {
             {isRefreshing && (
               <Activity className="w-3.5 h-3.5 animate-spin text-indigo-400" />
             )}
-            <DataBadge
-              source={data?.activeSource || (data?.isMock ? "SAMPLE" : "ANGEL")}
-              size="sm"
-            />
-            {feedBadge}
+            <DataBadge feed={data?.feed ?? null} />
           </div>
           {data && (
             <span className="flex items-center gap-1">
               <Clock className="w-3.5 h-3.5" />
               {selectedDate
-                ? `Historical data for ${selectedDate}`
-                : lastUpdated
-                  ? `Updated ${formatRelativeTime(lastUpdated)}`
-                  : `Tracking ${data.totalTracked.toLocaleString()} symbols`}
+                ? `Historical data for ${selectedDate} · ${data.historySource}`
+                : feedCaption(data.feed)}
             </span>
           )}
         </div>
@@ -514,7 +492,7 @@ export function LiveMarketPage() {
             className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 text-slate-950 rounded-xl text-xs font-extrabold hover:bg-amber-400 transition-colors shadow-sm cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Return to Live Stream
+            Return to latest snapshot
           </button>
         </div>
       )}
@@ -559,6 +537,7 @@ export function LiveMarketPage() {
             <div className="flex items-center gap-1.5 bg-bg-tertiary border border-border rounded-xl px-2.5 py-1">
               <Calendar className="w-3.5 h-3.5 text-indigo-500" />
               <input
+                aria-label="Historical session date"
                 type="date"
                 max={todayDateStr}
                 value={selectedDate}
@@ -577,18 +556,18 @@ export function LiveMarketPage() {
                     : "text-text-tertiary hover:text-text-primary"
                 }`}
               >
-                Live
+                Latest
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedDate(getPastTradingDate(1))}
+                onClick={() => setSelectedDate(previousDay)}
                 className={`px-2 py-1 rounded-lg transition-all cursor-pointer ${
-                  selectedDate === getPastTradingDate(1)
+                  selectedDate === previousDay
                     ? "bg-indigo-600 text-white shadow-sm"
                     : "text-text-tertiary hover:text-text-primary"
                 }`}
               >
-                Yesterday
+                {isDemo ? "Previous demo session" : "Previous weekday"}
               </button>
             </div>
 
@@ -744,6 +723,7 @@ export function LiveMarketPage() {
             Universe
           </label>
           <select
+            aria-label="Universe"
             value={universe}
             onChange={(e) => {
               setUniverse(e.target.value);
@@ -787,16 +767,21 @@ export function LiveMarketPage() {
             Timeframe
           </label>
           <div className="flex flex-wrap gap-1.5">
+            {isDemo && (
+              <span className="text-xs text-text-secondary self-center">
+                Daily closes only in demo
+              </span>
+            )}
             {INTRADAY_TIMEFRAMES.map((tf) => (
               <button
                 key={tf}
                 type="button"
-                disabled={Boolean(selectedDate)}
+                disabled={Boolean(selectedDate) || isDemo}
                 onClick={() => {
                   setTimeframe(tf);
                   setActivePresetId(null);
                 }}
-                className={`${controlBtn(timeframe === tf)} ${selectedDate ? "opacity-40 cursor-not-allowed" : ""}`}
+                className={`${controlBtn(timeframe === tf)} ${Boolean(selectedDate) || isDemo ? "opacity-40 cursor-not-allowed" : ""}`}
               >
                 {tf}
               </button>
@@ -805,12 +790,12 @@ export function LiveMarketPage() {
               <button
                 key={tf}
                 type="button"
-                disabled={Boolean(selectedDate)}
+                disabled={Boolean(selectedDate) || (isDemo && tf !== "daily")}
                 onClick={() => {
                   setTimeframe(tf);
                   setActivePresetId(null);
                 }}
-                className={`${controlBtn(timeframe === tf)} ${selectedDate ? "opacity-40 cursor-not-allowed" : ""}`}
+                className={`${controlBtn(timeframe === tf)} ${Boolean(selectedDate) || (isDemo && tf !== "daily") ? "opacity-40 cursor-not-allowed" : ""}`}
               >
                 {tf}
               </button>

@@ -1,3 +1,11 @@
+import { loadDailyHistory, type DailyBar } from "../history.js";
+import {
+  DEMO_AS_OF,
+  DEMO_PREVIOUS_DAY,
+  describeFeed,
+  type QuoteSource,
+} from "../../shared/feed.js";
+import { makeSampleQuotes } from "../sample.js";
 import { WebSocketV2 } from "smartapi-javascript";
 import { getSession, readCreds } from "./client.js";
 import { loadSmartApiSymbols, type SmartApiSymbol } from "./symbols.js";
@@ -38,13 +46,35 @@ const tokenToSymbol = new Map<string, string>();
 // All NSE equity tokens loaded from Scrip Master
 let allEquityTokens: SmartApiSymbol[] = [];
 
-export let activeLiveSource: "ANGEL" | "FYERS" | "SAMPLE" = "SAMPLE";
+export let activeLiveSource: QuoteSource = "SAMPLE";
+let receivedAt: number | null = null;
+let generation = 0;
+let initialized = false;
+let connecting: Promise<void> | null = null;
+export const getFeedStatus = () => describeFeed(activeLiveSource, receivedAt);
+function beginFeed(source: QuoteSource) {
+  generation++;
+  initialized = true;
+  activeLiveSource = source;
+  receivedAt = null;
+  liveState.clear();
+  historicalBarsMap.clear();
+  if (source !== "SAMPLE" && process.env.TICKRADAR_DAILY_HISTORY_FILE) {
+    void installHistory(process.env.TICKRADAR_DAILY_HISTORY_FILE, generation);
+  }
+  if (intradayBaseTimer) {
+    clearInterval(intradayBaseTimer);
+    intradayBaseTimer = null;
+  }
+  if (fyersInterval) {
+    clearInterval(fyersInterval);
+    fyersInterval = null;
+  }
+  return generation;
+}
 let webSocket: any = null;
 let wsFailedRecently = false;
-let mockInterval: ReturnType<typeof setInterval> | null = null;
 let fyersInterval: ReturnType<typeof setInterval> | null = null;
-let basePricesFetched = false;
-let intradayBasesFetched = false;
 let intradayBaseTimer: ReturnType<typeof setInterval> | null = null;
 
 // Timeframe → change field + required base field
@@ -117,146 +147,29 @@ async function loadAllEquityTokens(): Promise<SmartApiSymbol[]> {
     `[stream] Loaded ${equities.length} NSE equity tokens from Scrip Master (Nifty 50 prioritized)`,
   );
 
-  // Instantly populate liveState so all 2,400+ stocks are immediately available
-  for (const item of equities) {
-    if (!liveState.has(item.token)) {
-      const charSum = item.symbol
-        .split("")
-        .reduce((acc, c) => acc + c.charCodeAt(0), 0);
-      const ltp = 100 + (charSum % 800);
-      const rawDiff = parseFloat((((charSum % 11) - 5) * 1.5).toFixed(2)); // ₹ change
-      const close = Math.max(1, ltp - rawDiff);
-      const chp = parseFloat((((ltp - close) / close) * 100).toFixed(2));
-      liveState.set(item.token, {
-        symbol: item.symbol,
-        token: item.token,
-        ltp,
-        close,
-        chp,
-      });
-    }
-  }
-
   return equities;
 }
 
-// ─── Fetch Weekly/Monthly Base Prices via Yahoo Finance ──────────────────────
-interface DailyBar {
-  date: string; // YYYY-MM-DD
-  close: number;
-}
-
+// Reference history is explicit operator input, never an automatic third-party crawl.
 const historicalBarsMap = new Map<string, DailyBar[]>();
-
-async function fetchBasePrices(symbols: SmartApiSymbol[]): Promise<void> {
-  if (basePricesFetched) return;
-  console.log(
-    `[stream] Fetching 3-month daily history for ${symbols.length} stocks...`,
-  );
-
-  const BATCH_SIZE = 20;
-  const BATCH_DELAY = 500; // ms between batches
-  let fetched = 0;
-
-  for (let i = 0; i < symbols.length; i += BATCH_SIZE) {
-    const batch = symbols.slice(i, i + BATCH_SIZE);
-    const promises = batch.map(async (sym) => {
-      const ticker = sym.symbol.replace("-EQ", "");
-      const yfSymbol = `${ticker}.NS`;
-      try {
-        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${yfSymbol}?interval=1d&range=3mo`;
-        const res = await fetch(url, {
-          headers: { "User-Agent": "Mozilla/5.0" },
-          signal: AbortSignal.timeout(5000),
-        });
-        if (!res.ok) return;
-        const json = (await res.json()) as any;
-        const timestamps: number[] = json?.chart?.result?.[0]?.timestamp || [];
-        const closes: (number | null)[] =
-          json?.chart?.result?.[0]?.indicators?.quote?.[0]?.close || [];
-        if (!closes || closes.length < 2 || !timestamps.length) return;
-
-        const bars: DailyBar[] = [];
-        for (let j = 0; j < timestamps.length; j++) {
-          const c = closes[j];
-          if (typeof c === "number" && !isNaN(c) && c > 0) {
-            const dateStr = new Date(timestamps[j] * 1000)
-              .toISOString()
-              .slice(0, 10);
-            bars.push({ date: dateStr, close: c });
-          }
-        }
-        if (bars.length < 2) return;
-
-        historicalBarsMap.set(sym.symbol, bars);
-
-        const validCloses = bars.map((b) => b.close);
-        const ltp = validCloses[validCloses.length - 1];
-        const close = validCloses[validCloses.length - 2];
-        const chp = close > 0 ? ((ltp - close) / close) * 100 : 0;
-
-        const weeklyIdx = Math.max(0, validCloses.length - 6);
-        const weeklyBase = validCloses[weeklyIdx];
-        const monthlyBase = validCloses[0];
-
-        const chp_weekly = weeklyBase
-          ? ((ltp - weeklyBase) / weeklyBase) * 100
-          : undefined;
-        const chp_monthly = monthlyBase
-          ? ((ltp - monthlyBase) / monthlyBase) * 100
-          : undefined;
-
-        const existing = liveState.get(sym.token);
-        liveState.set(sym.token, {
-          symbol: sym.symbol,
-          token: sym.token,
-          ltp: existing && existing.ltp > 0 ? existing.ltp : ltp,
-          close: existing && existing.close > 0 ? existing.close : close,
-          chp: existing && existing.ltp > 0 ? existing.chp : chp,
-          weeklyBase,
-          monthlyBase,
-          chp_weekly:
-            existing && existing.ltp > 0 && weeklyBase
-              ? ((existing.ltp - weeklyBase) / weeklyBase) * 100
-              : chp_weekly,
-          chp_monthly:
-            existing && existing.ltp > 0 && monthlyBase
-              ? ((existing.ltp - monthlyBase) / monthlyBase) * 100
-              : chp_monthly,
-        });
-
-        fetched++;
-      } catch {
-        // silently skip failed symbols
-      }
-    });
-    await Promise.all(promises);
-    if (i + BATCH_SIZE < symbols.length) {
-      await new Promise((r) => setTimeout(r, BATCH_DELAY));
-    }
+async function installHistory(filename: string, current: number) {
+  try {
+    const history = await loadDailyHistory(filename);
+    if (current !== generation) return;
+    for (const [symbol, bars] of history) historicalBarsMap.set(symbol, bars);
+  } catch {
+    if (current === generation)
+      console.warn(
+        "[history] Reference file unavailable or invalid; serving quotes without history.",
+      );
   }
-
-  basePricesFetched = true;
-  console.log(
-    `[stream] ✓ Base prices & historical daily bars cached for ${fetched}/${symbols.length} stocks`,
-  );
 }
-
-// ─── Fetch Intraday Session-Open Bases via SmartAPI History ───────────────────
-// Base = close of the first bar of the trading day at each resolution
-// (1m/5m/15m/30m/1h), plus the first close of the calendar year for YTD.
-const RES_BASE_KEY: Record<string, NumericTickerKey> = {
-  "1": "base1m",
-  "5": "base5m",
-  "15": "base15m",
-  "30": "base30m",
-  "60": "base1h",
-};
 
 async function fetchIntradayBases(): Promise<void> {
   if (activeLiveSource !== "ANGEL") return;
   const { fetchHistory } = await import("./client.js");
   const today = new Date().toISOString().slice(0, 10);
+  const current = generation;
   const targets = allEquityTokens.slice(0, 60); // Nifty 50 + buffer
   console.log(
     `[stream] Fetching intraday bases (1m/5m/15m/30m/1h) for ${targets.length} symbols with rate limiting (3 req/s)...`,
@@ -265,23 +178,18 @@ async function fetchIntradayBases(): Promise<void> {
   let ok = 0;
   for (const sym of targets) {
     try {
-      const prev: TickerState = liveState.get(sym.token) || {
-        symbol: sym.symbol,
-        token: sym.token,
-        ltp: 0,
-        close: 0,
-        chp: 0,
-      };
+      if (current !== generation) return;
       // Fetch ONE_MINUTE bars for today (single call returns all minute candles for the day)
       const bars = await fetchHistory("NSE", sym.token, today, today, "1M");
-      if (bars && bars.length > 0) {
+      if (current !== generation) return;
+      const prev = liveState.get(sym.token);
+      if (prev && bars && bars.length > 0) {
         prev.base1m = bars[0].close;
         if (bars.length >= 5) prev.base5m = bars[4].close;
         if (bars.length >= 15) prev.base15m = bars[14].close;
         if (bars.length >= 30) prev.base30m = bars[29].close;
         if (bars.length >= 60) prev.base1h = bars[59].close;
       }
-      liveState.set(sym.token, prev);
       ok++;
     } catch {
       // Skip failed symbols quietly
@@ -290,7 +198,6 @@ async function fetchIntradayBases(): Promise<void> {
     await new Promise((r) => setTimeout(r, 350));
   }
 
-  intradayBasesFetched = true;
   console.log(
     `[stream] ✓ Intraday bases fetched for ${ok}/${targets.length} symbols within rate limits`,
   );
@@ -298,97 +205,29 @@ async function fetchIntradayBases(): Promise<void> {
 
 // ─── Mock Market Data ────────────────────────────────────────────────────────
 function startMockMarketData() {
-  if (mockInterval) return;
-  activeLiveSource = "SAMPLE";
-  console.log(
-    "[stream] Starting simulated live market data feed (mock fallback)...",
-  );
-
-  const initialPrices: Record<string, number> = {
-    "RELIANCE-EQ": 2450.5,
-    "TCS-EQ": 3380.0,
-    "INFY-EQ": 1490.2,
-    "HDFCBANK-EQ": 1610.1,
-    "ICICIBANK-EQ": 945.3,
-    "SBIN-EQ": 582.4,
-    "BHARTIARTL-EQ": 890.0,
-    "ITC-EQ": 445.5,
-    "LT-EQ": 2620.0,
-    "KOTAKBANK-EQ": 1780.0,
-    "HCLTECH-EQ": 1170.0,
-    "AXISBANK-EQ": 975.0,
-    "ASIAPAINT-EQ": 3150.0,
-    "MARUTI-EQ": 9200.0,
-    "SUNPHARMA-EQ": 1020.0,
-    "TATASTEEL-EQ": 120.5,
-    "ULTRACEMCO-EQ": 8200.0,
-    "WIPRO-EQ": 395.0,
-    "TITAN-EQ": 2950.0,
-    "ADANIENT-EQ": 2400.0,
-    "NTPC-EQ": 210.0,
-    "POWERGRID-EQ": 240.0,
-    "BAJFINANCE-EQ": 7100.0,
-    "M&M-EQ": 1550.0,
-    "TATAELXSI-EQ": 7200.0,
-    "ONGC-EQ": 175.0,
-    "JSWSTEEL-EQ": 780.0,
-    "COALINDIA-EQ": 230.0,
-    "HINDALCO-EQ": 460.0,
-    "TATAMOTORS-EQ": 610.0,
-  };
-
-  for (const [symbol, close] of Object.entries(initialPrices)) {
-    const startWeekly = (Math.random() - 0.5) * 10;
-    const startMonthly = (Math.random() - 0.5) * 20;
-    liveState.set(symbol, {
-      symbol,
-      token: symbol,
-      ltp: close,
-      close,
-      chp: 0,
-      chp_weekly: startWeekly,
-      chp_monthly: startMonthly,
-      // Simulated intraday session-open bases (drift with the random walk)
-      base1m: close * (1 + (Math.random() - 0.5) * 0.01),
-      base5m: close * (1 + (Math.random() - 0.5) * 0.015),
-      base15m: close * (1 + (Math.random() - 0.5) * 0.02),
-      base30m: close * (1 + (Math.random() - 0.5) * 0.03),
-      base1h: close * (1 + (Math.random() - 0.5) * 0.05),
-      baseYtd: close * (1 + (Math.random() - 0.5) * 0.4),
-    });
+  if (initialized && activeLiveSource === "SAMPLE") return;
+  beginFeed("SAMPLE");
+  for (const [i, quote] of makeSampleQuotes().entries()) {
+    liveState.set(quote.token, quote);
+    historicalBarsMap.set(quote.symbol, [
+      {
+        date: "2025-04-01",
+        close: Math.round(quote.close * (1 + ((i % 5) - 2) / 100) * 100) / 100,
+      },
+      { date: DEMO_PREVIOUS_DAY, close: quote.close },
+      { date: DEMO_AS_OF.slice(0, 10), close: quote.ltp },
+    ]);
   }
-
-  mockInterval = setInterval(() => {
-    for (const [symbol, close] of Object.entries(initialPrices)) {
-      const prev = liveState.get(symbol)!;
-      const stepPercent = (Math.random() - 0.5) * 0.006;
-      let newLtp = prev.ltp * (1 + stepPercent);
-      const maxDev = 0.055;
-      newLtp = Math.max(
-        close * (1 - maxDev),
-        Math.min(close * (1 + maxDev), newLtp),
-      );
-      const chp = ((newLtp - close) / close) * 100;
-      let chp_weekly = (prev.chp_weekly ?? 0) + stepPercent * 100 * 0.5;
-      chp_weekly = Math.max(-15, Math.min(15, chp_weekly));
-      let chp_monthly = (prev.chp_monthly ?? 0) + stepPercent * 100 * 0.3;
-      chp_monthly = Math.max(-30, Math.min(30, chp_monthly));
-      liveState.set(symbol, {
-        ...prev,
-        ltp: newLtp,
-        chp,
-        chp_weekly,
-        chp_monthly,
-      });
-    }
-  }, 2000);
+  console.log(
+    "[stream] Loaded fixed educational sample. No live market prices.",
+  );
 }
 
 // ─── Fyers Polling ───────────────────────────────────────────────────────────
 function startFyersPolling() {
   if (fyersInterval) return;
   console.log("[stream] Starting Fyers polling feed for live scanner...");
-  activeLiveSource = "FYERS";
+  const current = beginFeed("FYERS");
 
   const symbols = [
     "RELIANCE",
@@ -424,73 +263,39 @@ function startFyersPolling() {
   ];
   const fyersSymbols = symbols.map((sym) => `NSE:${sym}-EQ`);
 
-  for (const sym of symbols) {
-    const startWeekly = (Math.random() - 0.5) * 8;
-    const startMonthly = (Math.random() - 0.5) * 16;
-    liveState.set(sym + "-EQ", {
-      symbol: sym + "-EQ",
-      token: sym + "-EQ",
-      ltp: 0,
-      close: 0,
-      chp: 0,
-      chp_weekly: startWeekly,
-      chp_monthly: startMonthly,
-    });
-  }
-
-  const seedIntradayBases = (prev: TickerState, closePrice: number) => {
-    if (prev.base5m) return;
-    prev.base1m = closePrice * (1 + (Math.random() - 0.5) * 0.01);
-    prev.base5m = closePrice * (1 + (Math.random() - 0.5) * 0.015);
-    prev.base15m = closePrice * (1 + (Math.random() - 0.5) * 0.02);
-    prev.base30m = closePrice * (1 + (Math.random() - 0.5) * 0.03);
-    prev.base1h = closePrice * (1 + (Math.random() - 0.5) * 0.05);
-    prev.baseYtd = closePrice * (1 + (Math.random() - 0.5) * 0.4);
-  };
-
+  let polling = false;
   const poll = async () => {
+    if (polling || generation !== current) return;
+    polling = true;
     try {
       const res = await fetchQuotes(fyersSymbols);
-      if (res && res.s === "ok" && Array.isArray(res.d)) {
-        for (const quote of res.d) {
-          const fyersSym = quote.n;
-          const symbol = fyersSym.replace("NSE:", "");
-          const ltp = quote.v.lp;
-          const close = quote.v.pc;
-          const chp = close > 0 ? ((ltp - close) / close) * 100 : 0;
-          const prev = liveState.get(symbol) || {
-            symbol,
-            token: symbol,
-            ltp,
-            close,
-            chp,
-            chp_weekly: chp * 1.5,
-            chp_monthly: chp * 3,
-          };
-          seedIntradayBases(prev, close);
-          let chp_weekly =
-            prev.chp_weekly !== undefined
-              ? prev.chp_weekly + (chp - prev.chp) * 0.5
-              : chp * 1.8;
-          let chp_monthly =
-            prev.chp_monthly !== undefined
-              ? prev.chp_monthly + (chp - prev.chp) * 0.3
-              : chp * 3.5;
-          chp_weekly = Math.max(-15, Math.min(15, chp_weekly));
-          chp_monthly = Math.max(-30, Math.min(30, chp_monthly));
-          liveState.set(symbol, {
-            ...prev,
-            symbol,
-            ltp,
-            close,
-            chp,
-            chp_weekly,
-            chp_monthly,
-          });
-        }
+      if (generation !== current || res?.s !== "ok" || !Array.isArray(res.d))
+        return;
+      for (const quote of res.d) {
+        if (typeof quote?.n !== "string") continue;
+        const symbol = quote.n.replace(/^NSE:/, "");
+        const ltp = quote.v?.lp,
+          close = quote.v?.pc;
+        if (
+          !Number.isFinite(ltp) ||
+          !Number.isFinite(close) ||
+          ltp <= 0 ||
+          close <= 0
+        )
+          continue;
+        liveState.set(symbol, {
+          symbol,
+          token: symbol,
+          ltp,
+          close,
+          chp: (100 * (ltp - close)) / close,
+        });
+        receivedAt = Date.now();
       }
     } catch (err) {
       console.error("[stream] Fyers live polling error:", err);
+    } finally {
+      polling = false;
     }
   };
 
@@ -509,23 +314,23 @@ function startFallback() {
 
 // ─── WebSocket for ALL 2000+ Stocks ──────────────────────────────────────────
 export async function startWebSocket() {
-  if (webSocket) return;
-
-  // Clean up any running fallback feeds before connecting
-  if (mockInterval) {
-    clearInterval(mockInterval);
-    mockInterval = null;
+  if (process.env.TICKRADAR_DEMO === "1") {
+    startMockMarketData();
+    return;
   }
-  if (fyersInterval) {
-    clearInterval(fyersInterval);
-    fyersInterval = null;
-  }
-
-  if (wsFailedRecently) {
+  if (!process.env.ANGEL_API_KEY?.trim() || wsFailedRecently) {
     startFallback();
     return;
   }
+  if (connecting) return connecting;
+  if (webSocket) return;
+  connecting = connectAngel().finally(() => {
+    connecting = null;
+  });
+  return connecting;
+}
 
+async function connectAngel() {
   let session: any = null;
   try {
     session = await getSession();
@@ -574,22 +379,6 @@ export async function startWebSocket() {
     for (const item of allEquityTokens) {
       tokens.push(item.token);
       tokenToSymbol.set(item.token, item.symbol);
-      // Pre-seed liveState so we have symbol mapping & non-zero fallbacks ready
-      if (!liveState.has(item.token) || liveState.get(item.token)?.ltp === 0) {
-        const charSum = item.symbol
-          .split("")
-          .reduce((acc, c) => acc + c.charCodeAt(0), 0);
-        const ltp = 100 + (charSum % 800);
-        const chp = parseFloat((((charSum % 11) - 5) * 0.8).toFixed(2));
-        const close = parseFloat((ltp / (1 + chp / 100)).toFixed(2));
-        liveState.set(item.token, {
-          symbol: item.symbol,
-          token: item.token,
-          ltp,
-          close,
-          chp,
-        });
-      }
     }
 
     console.log(
@@ -605,7 +394,7 @@ export async function startWebSocket() {
 
     await webSocket.connect();
     console.log("[stream] ✓ SmartAPI WebSocketV2 Connected.");
-    activeLiveSource = "ANGEL";
+    const current = beginFeed("ANGEL");
 
     // Subscribe in chunks (Angel allows up to ~1000 tokens per subscribe call)
     const CHUNK_SIZE = 800;
@@ -625,6 +414,7 @@ export async function startWebSocket() {
     }
 
     webSocket.on("tick", (receiveData: any[]) => {
+      if (generation !== current) return;
       if (Array.isArray(receiveData)) {
         for (const data of receiveData) {
           const token = String(data.token);
@@ -647,30 +437,21 @@ export async function startWebSocket() {
               ? data.closed_price / 100
               : prev.close;
 
+          if (
+            data.last_traded_price === undefined ||
+            !Number.isFinite(ltp) ||
+            !Number.isFinite(close) ||
+            ltp <= 0 ||
+            close <= 0
+          )
+            continue;
+          receivedAt = Date.now();
           let chp = prev.chp;
           if (ltp > 0 && close > 0) {
             chp = ((ltp - close) / close) * 100;
           }
 
-          // Recalculate weekly/monthly if we have base prices
-          let chp_weekly = prev.chp_weekly;
-          let chp_monthly = prev.chp_monthly;
-          if (prev.weeklyBase && prev.weeklyBase > 0 && ltp > 0) {
-            chp_weekly = ((ltp - prev.weeklyBase) / prev.weeklyBase) * 100;
-          }
-          if (prev.monthlyBase && prev.monthlyBase > 0 && ltp > 0) {
-            chp_monthly = ((ltp - prev.monthlyBase) / prev.monthlyBase) * 100;
-          }
-
-          liveState.set(token, {
-            ...prev,
-            symbol,
-            ltp,
-            close,
-            chp,
-            chp_weekly,
-            chp_monthly,
-          });
+          liveState.set(token, { ...prev, symbol, ltp, close, chp });
         }
       }
     });
@@ -690,11 +471,8 @@ export async function startWebSocket() {
       }, 30_000);
     });
 
-    // After WebSocket is connected, fetch weekly/monthly base prices in background
-    fetchBasePrices(allEquityTokens).catch((err) => {
-      console.error("[stream] Failed to fetch base prices:", err);
-    });
-
+    // Optional broker history is off by default; daily reference files are local.
+    if (process.env.TICKRADAR_INTRADAY_HISTORY !== "1") return;
     // Fetch intraday session-open bases (1m/5m/15m/30m/1h + YTD), refresh hourly
     fetchIntradayBases().catch((err) => {
       console.error("[stream] Failed to fetch intraday bases:", err);
@@ -702,7 +480,6 @@ export async function startWebSocket() {
     if (!intradayBaseTimer) {
       intradayBaseTimer = setInterval(
         () => {
-          intradayBasesFetched = false;
           fetchIntradayBases().catch((err) => {
             console.error("[stream] Intraday base refresh failed:", err);
           });
@@ -737,31 +514,24 @@ export interface LiveScanFilters {
   gap?: "gap_up" | "gap_down" | "none";
 }
 
-export function getMarketBreadth(date?: string) {
-  let all = Array.from(liveState.values()).filter(
-    (x) => x.ltp > 0 && x.close > 0,
-  );
+/** A date without a stored candle is unavailable, not the prior session relabelled. */
+function forSession(rows: TickerState[], date?: string): TickerState[] {
+  if (!date) return rows;
+  return rows.flatMap((s) => {
+    const bars = historicalBarsMap.get(s.symbol);
+    const idx = bars?.findIndex((bar) => bar.date === date) ?? -1;
+    if (!bars || idx < 1) return [];
+    const ltp = bars[idx].close,
+      close = bars[idx - 1].close;
+    return [{ ...s, ltp, close, chp: (100 * (ltp - close)) / close }];
+  });
+}
 
-  if (date) {
-    all = all
-      .map((s) => {
-        const bars = historicalBarsMap.get(s.symbol);
-        if (!bars || bars.length < 2) return null;
-        let idx = -1;
-        for (let i = bars.length - 1; i >= 0; i--) {
-          if (bars[i].date <= date) {
-            idx = i;
-            break;
-          }
-        }
-        if (idx < 1) return null;
-        const ltp = bars[idx].close;
-        const close = bars[idx - 1].close;
-        const chp = close > 0 ? ((ltp - close) / close) * 100 : 0;
-        return { ...s, ltp, close, chp };
-      })
-      .filter((x): x is TickerState => x !== null);
-  }
+export function getMarketBreadth(date?: string) {
+  const all = forSession(
+    Array.from(liveState.values()).filter((x) => x.ltp > 0 && x.close > 0),
+    date,
+  );
 
   let advances = 0;
   let declines = 0;
@@ -783,11 +553,6 @@ export function getMarketBreadth(date?: string) {
     { id: "fno", name: "F&O Only" },
   ];
 
-  let niftyAdv = 0;
-  let niftyDec = 0;
-  let bankAdv = 0;
-  let bankDec = 0;
-
   const sectors = sectorsDef.map((sec) => {
     const secStocks = all.filter((s) => isSymbolInUniverse(s.symbol, sec.id));
     let sumChp = 0;
@@ -798,14 +563,6 @@ export function getMarketBreadth(date?: string) {
       sumChp += s.chp;
       if (s.chp > 0) secAdv++;
       else if (s.chp < 0) secDec++;
-    }
-
-    if (sec.id === "nifty50") {
-      niftyAdv = secAdv;
-      niftyDec = secDec;
-    } else if (sec.id === "banknifty") {
-      bankAdv = secAdv;
-      bankDec = secDec;
     }
 
     const total = secStocks.length;
@@ -820,30 +577,16 @@ export function getMarketBreadth(date?: string) {
     };
   });
 
-  const niftyPcrVal =
-    niftyDec > 0 ? parseFloat((niftyAdv / niftyDec).toFixed(2)) : 1.15;
-  const bankPcrVal =
-    bankDec > 0 ? parseFloat((bankAdv / bankDec).toFixed(2)) : 0.85;
-
   return {
     total: all.length,
     advances,
     declines,
     unchanged,
-    ratio: declines > 0 ? advances / declines : advances,
+    ratio: declines > 0 ? advances / declines : null,
+    feed: getFeedStatus(),
     sectors,
     isHistorical: Boolean(date),
     historicalDate: date,
-    pcr: {
-      nifty: {
-        val: niftyPcrVal,
-        sentiment: niftyPcrVal >= 1.0 ? "Bullish" : "Bearish",
-      },
-      bankNifty: {
-        val: bankPcrVal,
-        sentiment: bankPcrVal >= 1.0 ? "Bullish" : "Bearish",
-      },
-    },
   };
 }
 
@@ -857,33 +600,7 @@ export function getTopGainersLosers(
     (x) => x.ltp > 0 && x.close > 0.5 && Math.abs(x.chp) <= 500,
   );
 
-  // If a historical date is requested, map liveState to historical closing prices for that date
-  if (filters.date) {
-    const requestedDate = filters.date;
-    all = all
-      .map((s) => {
-        const bars = historicalBarsMap.get(s.symbol);
-        if (!bars || bars.length < 2) return null;
-        let idx = -1;
-        for (let i = bars.length - 1; i >= 0; i--) {
-          if (bars[i].date <= requestedDate) {
-            idx = i;
-            break;
-          }
-        }
-        if (idx < 1) return null;
-        const ltp = bars[idx].close;
-        const close = bars[idx - 1].close;
-        const chp = close > 0 ? ((ltp - close) / close) * 100 : 0;
-        return {
-          ...s,
-          ltp,
-          close,
-          chp,
-        };
-      })
-      .filter((x): x is TickerState => x !== null);
-  }
+  all = forSession(all, filters.date);
 
   // Custom Symbols or Watchlist Filter
   if (
@@ -895,11 +612,9 @@ export function getTopGainersLosers(
         s.replace("-EQ", "").trim().toUpperCase(),
       ),
     );
-    if (symSet.size > 0) {
-      all = all.filter((stock) =>
-        symSet.has(stock.symbol.replace("-EQ", "").trim().toUpperCase()),
-      );
-    }
+    all = all.filter((stock) =>
+      symSet.has(stock.symbol.replace("-EQ", "").trim().toUpperCase()),
+    );
   } else {
     // Apply Universe Filter (Nifty 50, Bank Nifty, IT, Auto, F&O, etc.)
     const universe = filters.universe || "all";
@@ -925,18 +640,30 @@ export function getTopGainersLosers(
     }
   }
 
-  // Resolve timeframe → change field + required base field
-  const tf = TF_CHP[timeframe] ? timeframe : "daily";
+  // An imported history is a dated archive. Without the current trading session
+  // the look-back would describe the wrong period, so leave it unavailable.
+  const tf =
+    !filters.date && Object.hasOwn(TF_CHP, timeframe) ? timeframe : "daily";
   const baseKey = TF_BASE[tf];
-
+  if (tf === "weekly" || tf === "monthly") {
+    const offset = tf === "weekly" ? 5 : 22;
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    all = all.flatMap((row) => {
+      const bars = historicalBarsMap.get(row.symbol);
+      if (!bars?.length || bars.at(-1)?.date !== today) return [];
+      const base = bars.at(-offset - 1)?.close;
+      return base ? [{ ...row, [baseKey]: base }] : [];
+    });
+  }
   const chpFor = (x: TickerState): number => {
-    if (filters.date) return x.chp;
-    if (tf === "daily") return x.chp;
-    if (tf === "weekly") return x.chp_weekly ?? x.chp;
-    if (tf === "monthly") return x.chp_monthly ?? x.chp;
-    // Intraday (1m–1h) and YTD: compute from session-open base, fall back to prev close
-    const base = (x[baseKey] as number | undefined) || x.close;
-    return base > 0 ? ((x.ltp - base) / base) * 100 : x.chp;
+    if (filters.date || tf === "daily") return x.chp;
+    const base = x[baseKey] as number | undefined;
+    return base ? (100 * (x.ltp - base)) / base : 0;
   };
 
   // Only include stocks with a valid base for the selected timeframe
@@ -968,7 +695,10 @@ export function getTopGainersLosers(
 
   // Sort by % change or ₹ value change
   const sortKey = (x: TickerState) =>
-    filters.sort === "value" ? x.ltp - x.close : chpFor(x);
+    filters.sort === "value"
+      ? x.ltp -
+        (filters.date ? x.close : (x[baseKey] as number | undefined) || x.close)
+      : chpFor(x);
   all.sort((a, b) => sortKey(b) - sortKey(a));
 
   const mapStock = (stock: TickerState) => {
@@ -979,9 +709,11 @@ export function getTopGainersLosers(
         : (stock[baseKey] as number | undefined) || stock.close;
     const changeValue = stock.ltp - base;
 
-    const bars = historicalBarsMap.get(stock.symbol);
+    const bars = historicalBarsMap
+      .get(stock.symbol)
+      ?.filter((b) => !filters.date || b.date <= filters.date);
     const sparkline =
-      bars && bars.length >= 5
+      bars && bars.length >= 2
         ? bars.slice(-8).map((b) => b.close)
         : [
             base,
@@ -1002,8 +734,15 @@ export function getTopGainersLosers(
   };
 
   const actualLimit = limit <= 0 ? all.length : limit;
-  const gainers = all.slice(0, actualLimit).map(mapStock);
-  const losers = all.slice(-actualLimit).reverse().map(mapStock);
+  const gainers = all
+    .filter((x) => chpFor(x) > 0)
+    .slice(0, actualLimit)
+    .map(mapStock);
+  const losers = all
+    .filter((x) => chpFor(x) < 0)
+    .reverse()
+    .slice(0, actualLimit)
+    .map(mapStock);
 
   return {
     gainers,
@@ -1013,16 +752,19 @@ export function getTopGainersLosers(
     universe: filters.universe || "all",
     isMock: activeLiveSource === "SAMPLE",
     activeSource: activeLiveSource,
+    feed: getFeedStatus(),
     timeframe: tf,
     sortBy: filters.sort || "percent",
     historicalDate: filters.date,
+    historySource: filters.date
+      ? activeLiveSource === "SAMPLE"
+        ? "demo fixture"
+        : "operator reference file"
+      : null,
   };
 }
 
 export function getFnoIntelligenceData() {
-  if (liveState.size === 0) {
-    startFallback();
-  }
   const fnoStocks = Array.from(liveState.values())
     .filter((s) => s.ltp > 0 && isSymbolInUniverse(s.symbol, "fno"))
     .map((s) => ({
@@ -1043,9 +785,6 @@ export function getQuantitativeScreenerData(params: {
   emaCross?: "above_20" | "above_50" | "above_200" | "none";
   universe?: string;
 }) {
-  if (liveState.size === 0) {
-    startFallback();
-  }
   let all = Array.from(liveState.values()).filter(
     (x) => x.ltp > 0 && Math.abs(x.chp) <= 500,
   );

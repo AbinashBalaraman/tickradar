@@ -69,7 +69,7 @@ export function MultiChartModal({
               </h2>
               <p className="text-xs text-text-tertiary">
                 Comparing {stocks.length} selected stocks side-by-side in
-                real-time
+                the selected snapshot
               </p>
             </div>
           </div>

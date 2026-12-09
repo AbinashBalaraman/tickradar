@@ -1,7 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 
 const PORT = parseInt(process.env.PORT || '3100', 10);
 
@@ -18,6 +17,12 @@ async function startServer() {
   const app = express();
   app.use(express.json());
 
+  app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+  // Forced demo must not contact a provider, even if a local .env has credentials.
+  app.use(['/api/smartapi/status', '/api/fyers/status', '/api/smartapi/sync-symbols'], (_req, res, next) => {
+    if (process.env.TICKRADAR_DEMO !== '1') return next();
+    res.status(_req.method === 'POST' ? 409 : 200).json({ configured: false, reachable: false, message: 'Broker access is disabled in demo mode.' });
+  });
   // ─── SmartAPI (Angel One) live feed ──────────────────────────────────────
   // GET /api/smartapi/live-gainers-losers
   //   query: ?limit=10&timeframe=daily&universe=all|nifty50|banknifty|fno...
@@ -165,8 +170,9 @@ async function startServer() {
 
   // GET /api/status/data-source → active feed source (ANGEL | FYERS | SAMPLE)
   app.get('/api/status/data-source', async (_req, res) => {
-    const { activeLiveSource } = await import('./src/server/smartapi/stream.js');
-    res.json({ source: activeLiveSource });
+    const { getFeedStatus, startWebSocket } = await import('./src/server/smartapi/stream.js');
+    await startWebSocket();
+    res.json(getFeedStatus());
   });
 
   // ─── Final catch-all error handler ───────────────────────────────────────────
@@ -177,7 +183,8 @@ async function startServer() {
   });
 
   // Vite dev middleware or production static serving
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV !== 'production' && !process.argv.includes('--serve')) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -191,8 +198,9 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', async () => {
-    console.log(`▶ TickRadar server listening on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, process.env.HOST || '0.0.0.0', async () => {
+    const address = server.address();
+    console.log(`▶ TickRadar listening on port ${typeof address === "object" ? address?.port : PORT}`);
     try {
       const { startWebSocket } = await import('./src/server/smartapi/stream.js');
       await startWebSocket();

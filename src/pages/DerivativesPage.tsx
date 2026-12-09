@@ -103,8 +103,7 @@ export function DerivativesPage() {
             </h1>
           </div>
           <p className="text-text-secondary mt-1.5 text-sm">
-            Real-time classification of Open Interest (OI) buildup: Long
-            Buildup, Short Buildup, Short Covering & Long Unwinding.
+            Open interest, put/call examples and classifications are simulated even when the underlying equity quote comes from a broker.
           </p>
         </div>
       </div>

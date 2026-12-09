@@ -112,8 +112,7 @@ export function ScreenerPage() {
             </h1>
           </div>
           <p className="text-text-secondary mt-1.5 text-sm">
-            Filter stocks using technical indicators (RSI 14, EMA 20/50/200
-            Crossovers) and multi-dimensional rules.
+            Practice filtering with illustrative RSI and EMA estimates. These are not indicators calculated from historical candles.
           </p>
         </div>
       </div>
