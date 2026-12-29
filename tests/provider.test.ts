@@ -7,6 +7,7 @@ import test from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
 import {
   getFeedStatus,
+  getQuantitativeScreenerData,
   startWebSocket,
   getTopGainersLosers,
 } from "../src/server/smartapi/stream.js";
@@ -55,6 +56,7 @@ test("provider failure, success, and source switch do not invent or mix quotes",
           bars: [
             ["2025-04-01", 99],
             ["2025-04-02", 101],
+            ["2099-01-01", 999],
           ],
         },
       ],
@@ -82,6 +84,14 @@ test("provider failure, success, and source switch do not invent or mix quotes",
     await sleep(5);
     historical = getTopGainersLosers(0, { date: "2025-04-02" });
   }
+  const [technical] = getQuantitativeScreenerData({});
+  assert.equal(technical.indicatorSource, "local daily closes");
+  assert.equal(technical.indicatorAsOf, "2025-04-02");
+  assert.equal(technical.indicatorBars, 2);
+  assert.equal(technical.rsi, null);
+  assert.equal(technical.ema200, null);
+  assert.equal(technical.isAboveEma20, null);
+  assert.equal(getQuantitativeScreenerData({ rsiMin: 0 }).length, 0);
   assert.equal(historical.gainers[0].ltp, 101);
   assert.equal(historical.historySource, "operator reference file");
   assert.equal(

@@ -30,7 +30,7 @@ Open **http://localhost:3100**. If the machine already has broker credentials, s
 
 For separate quote access, the existing Angel One and FYERS adapters use server-side configuration (see `.env.example`). Their live availability, entitlement and rate limits must be checked with the relevant provider. The demo and automated tests require no secrets and do not verify those integrations. Do not publish a credential-enabled instance without a separate access-control, dependency and data-licensing review.
 
-**Illustrations, not measured market signals:** RSI/EMA and RVOL estimates, approximate circuit bands, F&O open interest/classifications, whale deals and generated chart previews are educational examples. None should be treated as verified exchange disclosures, broker-grade indicators or recommendations. A broker source badge describes the equity feed, not these demonstrations.
+**Illustrations, not measured market signals:** RVOL estimates, approximate circuit bands, F&O open interest/classifications, whale deals and generated chart previews are educational examples. None should be treated as verified exchange disclosures, broker-grade indicators or recommendations. A broker source badge describes the equity feed, not these demonstrations.
 
 ### Optional local daily history, no web scraping
 
@@ -55,7 +55,8 @@ The server accepts `PORT` (default 3100) and optional `HOST`; use `HOST=127.0.0.
 - `GET /api/status/data-source`: `source`, `state` and `asOf` (ISO UTC or null).
 - `GET /api/smartapi/market-breadth`: observed counts, nullable A/D ratio, sector aggregates and quote-feed provenance.
 - `GET /api/smartapi/live-gainers-losers`: ranked lists, matched universe size and feed provenance. Supports date, symbol, universe, timeframe, limit and price filters.
-- `GET /api/smartapi/screener` and `GET /api/smartapi/fno-buildup`: educational indicator screens.
+- `GET /api/smartapi/screener`: Wilder RSI(14) and SMA-seeded EMA20/50/200 on closed sessions. Each row reports the indicator source, last date and number of closes. Demo uses 220 synthetic warm-up closes plus the three fixed closes, not exchange history. Broker mode uses only supplied daily closes strictly before the current IST date, never live or future bars. Metrics without enough bars are null; bounded RSI rules exclude them.
+- `GET /api/smartapi/fno-buildup`: educational illustration, not measured positioning.
 
 See [product and architecture audit](docs/PRODUCT-AUDIT.md) for baseline evidence, verified paths and release gates.
 
