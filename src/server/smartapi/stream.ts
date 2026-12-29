@@ -1,3 +1,4 @@
+import { demoWarmup, ema, rsi as dailyRSI } from "../technicals.js";
 import { loadDailyHistory, type DailyBar } from "../history.js";
 import {
   DEMO_AS_OF,
@@ -795,36 +796,30 @@ export function getQuantitativeScreenerData(params: {
     );
   }
 
-  if (params.priceMin) all = all.filter((s) => s.ltp >= params.priceMin!);
-  if (params.priceMax) all = all.filter((s) => s.ltp <= params.priceMax!);
+  if (params.priceMin !== undefined) all = all.filter((s) => s.ltp >= params.priceMin!);
+  if (params.priceMax !== undefined) all = all.filter((s) => s.ltp <= params.priceMax!);
 
+  const demo = activeLiveSource === "SAMPLE";
+  const todayIST = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
   return all.map((s) => {
-    const close = s.close > 0 ? s.close : s.ltp;
-    const charSum = s.symbol
-      .split("")
-      .reduce((acc, c) => acc + c.charCodeAt(0), 0);
-    const rsi = Math.min(
-      95,
-      Math.max(10, Math.round(50 + s.chp * 2.5 + (charSum % 15) - 7)),
-    );
-    const ema20 = s.ltp * (1 - s.chp * 0.002);
-    const ema50 = s.ltp * (1 - s.chp * 0.005);
-    const ema200 = s.ltp * (1 - s.chp * 0.01);
-
-    return {
-      symbol: s.symbol,
-      ltp: s.ltp,
-      close,
-      chp: s.chp,
-      changeValue: s.ltp - close,
-      rsi,
-      ema20: parseFloat(ema20.toFixed(2)),
-      ema50: parseFloat(ema50.toFixed(2)),
-      ema200: parseFloat(ema200.toFixed(2)),
-      isAboveEma20: s.ltp >= ema20,
-      isAboveEma50: s.ltp >= ema50,
-      isAboveEma200: s.ltp >= ema200,
+    const bars = (historicalBarsMap.get(s.symbol) || []).filter(b => demo || b.date < todayIST);
+    const actual = bars.map(b => b.close);
+    const closes = demo && actual.length ? [...demoWarmup(s.symbol, actual[0]), ...actual] : actual;
+    const rsi = dailyRSI(closes), ema20 = ema(closes, 20), ema50 = ema(closes, 50), ema200 = ema(closes, 200);
+    return { symbol: s.symbol, ltp: s.ltp, close: s.close, chp: s.chp, changeValue: s.ltp - s.close,
+      rsi, ema20, ema50, ema200,
+      isAboveEma20: ema20 === null ? null : s.ltp > ema20,
+      isAboveEma50: ema50 === null ? null : s.ltp > ema50,
+      isAboveEma200: ema200 === null ? null : s.ltp > ema200,
+      indicatorBars: closes.length,
+      indicatorAsOf: bars.at(-1)?.date ?? null,
+      indicatorSource: demo ? "synthetic demo" : (bars.length ? "local daily closes" : "no history"),
       circuit: detectCircuit(s.chp),
     };
-  });
+  }).filter(s =>
+    (params.rsiMin === undefined || (s.rsi !== null && s.rsi >= params.rsiMin)) &&
+    (params.rsiMax === undefined || (s.rsi !== null && s.rsi <= params.rsiMax)) &&
+    (!params.emaCross || params.emaCross === "none" ||
+      (params.emaCross === "above_20" ? s.isAboveEma20 :
+       params.emaCross === "above_50" ? s.isAboveEma50 : s.isAboveEma200)));
 }

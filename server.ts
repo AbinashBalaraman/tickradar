@@ -101,10 +101,15 @@ async function startServer() {
     try {
       const { startWebSocket, getQuantitativeScreenerData } = await import('./src/server/smartapi/stream.js');
       await startWebSocket();
-      const rsiMin = parseFloat(req.query.rsi_min as string || '0');
-      const rsiMax = parseFloat(req.query.rsi_max as string || '100');
-      const priceMin = parseFloat(req.query.price_min as string || '0');
-      const priceMax = parseFloat(req.query.price_max as string || '1000000');
+      const optionalNumber = (key: string) => req.query[key] === undefined ? undefined :
+        typeof req.query[key] === "string" && req.query[key].trim() !== "" ? Number(req.query[key]) : NaN;
+      const rsiMin = optionalNumber("rsi_min"), rsiMax = optionalNumber("rsi_max");
+      const priceMin = optionalNumber("price_min"), priceMax = optionalNumber("price_max");
+      if ([rsiMin, rsiMax, priceMin, priceMax].some(x => x !== undefined && (!Number.isFinite(x) || x < 0)) ||
+          (rsiMin ?? 0) > (rsiMax ?? 100) || (rsiMax ?? 100) > 100 ||
+          (priceMin ?? 0) > (priceMax ?? Infinity)) {
+        return res.status(400).json({ error: "Invalid screener range" });
+      }
       const universe = (req.query.universe as string) || 'all';
 
       res.json(getQuantitativeScreenerData({ rsiMin, rsiMax, priceMin, priceMax, universe }));

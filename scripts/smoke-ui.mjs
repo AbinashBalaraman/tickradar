@@ -7,7 +7,7 @@ import { JSDOM, VirtualConsole } from "jsdom";
 export async function smokeUI(base, html, bundle) {
   const errors = [];
   let failStatus = false,
-    failBreadth = false;
+    failBreadth = false, failScreener = false;
   const vc = new VirtualConsole();
   vc.on("jsdomError", (e) => errors.push(e.message));
   const mount = () => {
@@ -35,7 +35,8 @@ export async function smokeUI(base, html, bundle) {
           assert.equal(url.origin, base, "No external requests in demo");
           if (
             (failStatus && url.pathname === "/api/status/data-source") ||
-            (failBreadth && url.pathname === "/api/smartapi/market-breadth")
+            (failBreadth && url.pathname === "/api/smartapi/market-breadth") ||
+            (failScreener && url.pathname === "/api/smartapi/screener")
           ) {
             return Promise.resolve(
               new Response("unavailable", { status: 503 }),
@@ -95,12 +96,22 @@ export async function smokeUI(base, html, bundle) {
       () => body().includes("No gainers tracked for this selection."),
       "empty watchlist",
     );
+    doc.querySelector('a[href="/screener"]').click();
+    await until(() => body().includes("Screened Matches: 30 Stocks") &&
+      body().includes("synthetic demo") && body().includes("2025-04-03"), "computed daily screener");
+    const expected = (await (await fetch(base + "/api/smartapi/screener")).json()).filter(row => row.rsi > 65);
+    assert.ok(expected.length > 0 && expected.length < 30, "nontrivial built-in demo screen");
+    btn("Overbought (>65)").click();
+    await until(() => body().includes("Screened Matches: " + expected.length + " Stocks"), "RSI filtered view");
+    const symbols = [...doc.querySelectorAll("tbody tr")].map(tr => tr.cells[0].querySelector("div.flex-col span").textContent);
+    assert.deepEqual(symbols, expected.map(row => row.symbol.replace("-EQ", "")));
   } finally {
     dom.window.close();
   }
 
   failStatus = true;
   failBreadth = true;
+  failScreener = true;
   const unavailable = mount();
   try {
     const body = () => unavailable.window.document.body.textContent;
@@ -112,11 +123,13 @@ export async function smokeUI(base, html, bundle) {
     );
     assert.ok(!body().includes("13 Adv"));
     assert.ok(!body().includes("Demo · not live"));
+    unavailable.window.document.querySelector('a[href="/screener"]').click();
+    await until(() => body().includes("Screener unavailable"), "unavailable vs empty screener");
   } finally {
     unavailable.window.close();
   }
   assert.deepEqual(errors, []);
   console.log(
-    "Built React UI: pulse → scanner → prior session → latest → empty watchlist; failed status and breadth do not claim live observations.",
+    "Built React UI: pulse → scanner → prior session → latest → empty watchlist → sourced RSI screen and filtered symbols; failed source reads do not claim live observations.",
   );
 }

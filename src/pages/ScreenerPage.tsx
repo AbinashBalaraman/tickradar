@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Filter, Activity, CheckCircle2, XCircle } from "lucide-react";
 import { SkeletonTableRows } from "../components/common/Skeleton";
-import { RowSparkline } from "../components/RowSparkline";
 
 interface ScreenerStock {
   symbol: string;
@@ -9,13 +8,16 @@ interface ScreenerStock {
   close: number;
   chp: number;
   changeValue: number;
-  rsi: number;
-  ema20: number;
-  ema50: number;
-  ema200: number;
-  isAboveEma20: boolean;
-  isAboveEma50: boolean;
-  isAboveEma200: boolean;
+  indicatorSource: string;
+  indicatorBars: number;
+  indicatorAsOf: string | null;
+  rsi: number | null;
+  ema20: number | null;
+  ema50: number | null;
+  ema200: number | null;
+  isAboveEma20: boolean | null;
+  isAboveEma50: boolean | null;
+  isAboveEma200: boolean | null;
 }
 
 interface CustomRule {
@@ -36,56 +38,69 @@ export function ScreenerPage() {
   const [emaCross, setEmaCross] = useState<
     "all" | "above_20" | "above_50" | "above_200"
   >("all");
-  const [universe, setUniverse] = useState<string>("all");
-  const [priceTier, setPriceTier] = useState<string>("all");
+
   const [customRules, setCustomRules] = useState<CustomRule[]>([]);
 
-  const fetchScreenerData = async () => {
-    try {
-      const params = new URLSearchParams();
-      if (universe !== "all") params.set("universe", universe);
-      const res = await fetch(`/api/smartapi/screener?${params}`);
-      if (res.ok) {
-        const json = await res.json();
-        setStocks(json);
-      }
-    } catch {
-      // silently handle temporary network error
-    } finally {
-      setLoading(false);
-    }
-  };
-
+  const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
+    let active = true;
+    let busy = false;
+    const controller = new AbortController();
+    const fetchScreenerData = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const res = await fetch("/api/smartapi/screener", {
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error("Screener unavailable");
+        if (active) {
+          const json = await res.json();
+          if (!active) return;
+          setStocks(json);
+          setUnavailable(false);
+        }
+      } catch {
+        if (active) {
+          setStocks([]);
+          setUnavailable(true);
+        }
+      } finally {
+        busy = false;
+        if (active) setLoading(false);
+      }
+    };
+
+    setLoading(true);
     fetchScreenerData();
     const interval = setInterval(fetchScreenerData, 6000);
-    return () => clearInterval(interval);
-  }, [universe]);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      controller.abort();
+    };
+  }, []);
 
   // Apply Client Filters
   const filtered = stocks.filter((s) => {
     // RSI Filter
-    if (rsiRange === "oversold" && s.rsi >= 35) return false;
-    if (rsiRange === "overbought" && s.rsi <= 65) return false;
-    if (rsiRange === "bullish" && (s.rsi < 50 || s.rsi > 70)) return false;
+    if (rsiRange !== "all" && s.rsi === null) return false;
+    if (rsiRange === "oversold" && s.rsi! >= 35) return false;
+    if (rsiRange === "overbought" && s.rsi! <= 65) return false;
+    if (rsiRange === "bullish" && (s.rsi! < 50 || s.rsi! > 70)) return false;
 
     // EMA Crossover Filter
     if (emaCross === "above_20" && !s.isAboveEma20) return false;
     if (emaCross === "above_50" && !s.isAboveEma50) return false;
     if (emaCross === "above_200" && !s.isAboveEma200) return false;
 
-    // Price Tier
-    if (priceTier === "penny" && s.ltp > 50) return false;
-    if (priceTier === "heavy" && s.ltp < 1000) return false;
-
     // Custom Rules
     for (const rule of customRules) {
       const fieldVal = s[rule.field as keyof ScreenerStock];
-      if (typeof fieldVal === "number") {
-        if (rule.operator === ">" && fieldVal <= rule.value) return false;
-        if (rule.operator === "<" && fieldVal >= rule.value) return false;
-        if (rule.operator === "=" && fieldVal !== rule.value) return false;
-      }
+      if (typeof fieldVal !== "number") return false;
+      if (rule.operator === ">" && fieldVal <= rule.value) return false;
+      if (rule.operator === "<" && fieldVal >= rule.value) return false;
+      if (rule.operator === "=" && fieldVal !== rule.value) return false;
     }
 
     return true;
@@ -112,7 +127,10 @@ export function ScreenerPage() {
             </h1>
           </div>
           <p className="text-text-secondary mt-1.5 text-sm">
-            Practice filtering with illustrative RSI and EMA estimates. These are not indicators calculated from historical candles.
+            Screen daily closes with Wilder RSI (14) and EMA (20/50/200). Each
+            row labels the source and last date. A dash means insufficient
+            history; rules requiring that metric exclude it. Demo uses fictional
+            closes.
           </p>
         </div>
       </div>
@@ -306,7 +324,13 @@ export function ScreenerPage() {
       {/* High-Density Results Table */}
       <div className="surface overflow-hidden border border-border rounded-2xl">
         <div className="p-4 border-b border-border bg-bg-secondary flex justify-between items-center text-xs font-bold">
-          <span>Screened Matches: {filtered.length} Stocks</span>
+          <span>
+            {unavailable
+              ? "Screener unavailable; retrying"
+              : loading
+                ? "Loading screener…"
+                : `Screened Matches: ${filtered.length} Stocks`}
+          </span>
         </div>
 
         {loading ? (
@@ -329,7 +353,7 @@ export function ScreenerPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60 font-medium">
-                {filtered.slice(0, 50).map((stock, i) => {
+                {filtered.slice(0, 50).map((stock) => {
                   const isUp = stock.chp >= 0;
                   const ticker = stock.symbol.replace("-EQ", "");
                   const charSum = ticker
@@ -343,13 +367,6 @@ export function ScreenerPage() {
                     "from-amber-600 to-orange-600",
                   ];
                   const avatarGradient = gradients[charSum % gradients.length];
-                  const low = stock.ltp * (isUp ? 0.98 : 0.96);
-                  const high = stock.ltp * (isUp ? 1.04 : 1.01);
-                  const posPct = Math.max(
-                    10,
-                    Math.min(90, ((stock.ltp - low) / (high - low)) * 100),
-                  );
-
                   return (
                     <tr
                       key={stock.symbol}
@@ -366,11 +383,9 @@ export function ScreenerPage() {
                             {ticker}
                           </span>
                           <span className="text-[10px] font-normal text-text-tertiary">
-                            {stock.ltp > 1000
-                              ? "Large Cap"
-                              : stock.ltp > 200
-                                ? "Mid Cap"
-                                : "Small Cap"}
+                            {stock.indicatorSource} · {stock.indicatorBars}{" "}
+                            closes
+                            {stock.indicatorAsOf && " · " + stock.indicatorAsOf}
                           </span>
                         </div>
                       </td>
@@ -385,46 +400,46 @@ export function ScreenerPage() {
                             {isUp ? "+" : ""}
                             {stock.chp.toFixed(2)}%
                           </span>
-                          <div className="w-24 h-1.5 rounded-full bg-bg-tertiary relative overflow-hidden">
-                            <div
-                              style={{ left: `${posPct}%` }}
-                              className={`absolute top-0 bottom-0 w-2 -ml-1 rounded-full ${
-                                isUp ? "bg-emerald-500" : "bg-red-500"
-                              }`}
-                            />
-                          </div>
                         </div>
                       </td>
                       <td className="p-3 font-bold">
                         <span
                           className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                            stock.rsi > 65
+                            stock.rsi !== null && stock.rsi > 65
                               ? "bg-amber-500/15 text-amber-400 border border-amber-500/30"
-                              : stock.rsi < 35
+                              : stock.rsi !== null && stock.rsi < 35
                                 ? "bg-indigo-500/15 text-indigo-400 border border-indigo-500/30"
                                 : "bg-bg-tertiary text-text-secondary border border-border"
                           }`}
                         >
-                          RSI {stock.rsi}
+                          {stock.rsi === null ? "—" : stock.rsi.toFixed(1)}
                         </span>
                       </td>
                       <td className="p-3 text-text-tertiary font-semibold">
-                        ₹{stock.ema20.toFixed(1)}
+                        {stock.ema20 === null
+                          ? "—"
+                          : "₹" + stock.ema20.toFixed(1)}
                       </td>
                       <td className="p-3 text-text-tertiary font-semibold">
-                        ₹{stock.ema50.toFixed(1)}
+                        {stock.ema50 === null
+                          ? "—"
+                          : "₹" + stock.ema50.toFixed(1)}
                       </td>
                       <td className="p-3 text-text-tertiary font-semibold">
-                        ₹{stock.ema200.toFixed(1)}
+                        {stock.ema200 === null
+                          ? "—"
+                          : "₹" + stock.ema200.toFixed(1)}
                       </td>
                       <td className="p-3">
-                        {stock.isAboveEma20 ? (
+                        {stock.isAboveEma20 === null ? (
+                          "—"
+                        ) : stock.isAboveEma20 ? (
                           <span className="inline-flex items-center gap-1 text-emerald-500 font-extrabold bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Bullish
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Above EMA20
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-red-400 font-extrabold bg-red-500/10 px-2 py-0.5 rounded border border-red-500/20">
-                            <XCircle className="w-3.5 h-3.5" /> Bearish
+                            <XCircle className="w-3.5 h-3.5" /> At/below EMA20
                           </span>
                         )}
                       </td>

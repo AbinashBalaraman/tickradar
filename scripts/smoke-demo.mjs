@@ -43,7 +43,12 @@ try {
   assert.equal(movers.losers.length, breadth.declines);
   assert.equal(breadth.total, 30);
   assert.deepEqual(movers.feed, feed);
-  assert.equal((await read("/api/smartapi/screener")).length, 30);
+  const screened = await read("/api/smartapi/screener");
+  assert.equal(screened.length, 30);
+  assert.ok(screened.every(s => s.indicatorSource === "synthetic demo" && s.indicatorAsOf === "2025-04-03" &&
+    s.indicatorBars === 223 && s.rsi >= 0 && s.rsi <= 100 && s.ema200 > 0));
+  assert.deepEqual(await read("/api/smartapi/screener?rsi_min=65"), screened.filter(s => s.rsi >= 65));
+  assert.equal((await fetch(base + "/api/smartapi/screener?rsi_min=102")).status, 400);
   assert.equal((await read("/api/fyers/status")).reachable, false);
   assert.equal((await read("/api/smartapi/status")).reachable, false);
   assert.equal(
